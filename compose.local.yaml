@@ -1,0 +1,32 @@
+# Optional override for an isolated local PostgreSQL container. The normal
+# compose.yaml uses DATABASE_URL_WRITER for an external DB such as local host
+# PostgreSQL or RDS. This file routes API/worker to the Compose DB service.
+services:
+  api:
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      DATABASE_URL_WRITER: postgresql+psycopg://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      DATABASE_URL_READER: ""
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    environment:
+      DATABASE_URL_WRITER: postgresql+psycopg://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  test:
+    build:
+      context: .
+      target: test
+    profiles: ["test"]
+    command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/integration"]
+    environment:
+      PARKFLOW_TEST_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
+    depends_on:
+      db:
+        condition: service_healthy

@@ -1,0 +1,10 @@
+# Cloud override: only Caddy publishes host ports. The RDS CA bundle is a
+# public trust certificate downloaded by the operator, never a private key.
+services:
+  api:
+    volumes:
+      - ${RDS_CA_CERT_FILE:?Set RDS_CA_CERT_FILE to the RDS CA bundle on EC2}:/etc/parkflow/rds-ca.pem:ro
+
+  worker:
+    volumes:
+      - ${RDS_CA_CERT_FILE:?Set RDS_CA_CERT_FILE to the RDS CA bundle on EC2}:/etc/parkflow/rds-ca.pem:ro
