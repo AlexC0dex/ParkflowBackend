@@ -19,6 +19,11 @@ USER app
 
 FROM base AS test
 
+USER root
+COPY requirements-dev.txt ./requirements-dev.txt
+RUN pip install --no-cache-dir -r requirements-dev.txt
+USER app
+
 COPY --chown=app:app tests ./tests
 CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
 

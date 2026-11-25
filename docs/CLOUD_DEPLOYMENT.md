@@ -1,211 +1,260 @@
-# Despliegue y verificación cloud de ParkFlow
+# Guía paso a paso: desplegar el backend ParkFlow en AWS
 
-Esta guía prepara la primera validación sobre EC2 y RDS PostgreSQL Single-AZ.
-El clúster Multi-AZ de tres instancias es una evolución opcional, no un
-requisito para iniciar el MVP. La creación de VPC, EC2, RDS, IoT Core, SQS,
-DLQ, IAM, DNS y alarmas corresponde al operador de AWS. No se crea ninguno de
-esos recursos al ejecutar el código del repositorio.
+Esta guía explica cómo publicar **solo la API** de ParkFlow en AWS. La API
+correrá en una máquina virtual EC2, y PostgreSQL estará en RDS. Caddy dará
+HTTPS al dominio de la API.
 
-## Orden de trabajo en AWS
+No se usa AWS CLI. Crearás recursos en la página de AWS y escribirás unos
+comandos Linux en la terminal que se abre dentro del navegador con EC2 Instance
+Connect. Esos comandos instalan Docker y arrancan la aplicación.
 
-Usa una sola región para EC2, RDS, IoT Core y SQS (el ejemplo de
-`.env.cloud.example` usa `sa-east-1`). Anota los nombres, región y endpoints
-reales; no copies contraseñas ni tokens en las evidencias.
+## Qué necesitas antes de comenzar
 
-1. **Red y EC2.** En la consola VPC elige una VPC y subredes apropiadas. Crea
-   un security group para EC2 que permita SSH/22 desde tu IP administrativa y
-   HTTP/80 y HTTPS/443 desde Internet. Lanza Ubuntu Server 24.04 LTS en EC2
-   con IP pública estable o Elastic IP. Asegura salida HTTPS/443 desde EC2
-   hacia SQS y otros servicios requeridos. Asocia a la instancia un IAM
-   instance profile para el worker; sus permisos mínimos están en la sección
-   3. Comprueba primero que puedes entrar por SSH.
-2. **RDS.** En la consola RDS crea PostgreSQL 16 en la misma VPC, inicialmente
-   Single-AZ, con acceso público desactivado. Selecciona subredes privadas y
-   un security group de RDS que acepte TCP/5432 **desde el security group de
-   EC2**, no desde `0.0.0.0/0`. Guarda el endpoint writer, puerto, nombre de
-   base y usuario. Revisa clase, almacenamiento, respaldo y costo en la
-   consola antes de confirmar la creación. La [guía de RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_GettingStarted.CreatingConnecting.PostgreSQL.html)
-   describe las pantallas actuales.
-3. **Docker en EC2.** Instala Docker Engine y el plugin Compose siguiendo la
-   [guía oficial para Ubuntu](https://docs.docker.com/engine/install/ubuntu/).
-   Comprueba `docker --version` y `docker compose version`. Los comandos de
-   esta guía usan `docker`; si tu usuario no tiene permiso sobre el socket,
-   ejecútalos con `sudo` de manera uniforme.
-4. **Código y DNS.** Copia el proyecto a `~/parkflow` en EC2 mediante tu
-   mecanismo de transferencia. Excluye `.env`, `.env.cloud`, dumps, claves y
-   cachés. Desde la raíz del proyecto en tu máquina puedes usar:
+- Una cuenta de AWS con permiso para crear EC2 y RDS.
+- Un dominio que controles, por ejemplo `tudominio.com`. El dominio puede
+  estar registrado con cualquier proveedor; no necesitas comprar Route 53.
+- El código de ParkFlow en GitHub. El repositorio configurado es
+  `https://github.com/AlexC0dex/ParkflowBackend.git`. Si es privado, tu instancia
+  necesitará permiso para descargarlo.
+- Un administrador de contraseñas para guardar la contraseña de RDS.
+- Tiempo para que AWS cree EC2 y RDS; pueden tardar varios minutos.
+
+**Costo:** EC2, RDS, almacenamiento y el dominio pueden generar cargos. Los
+precios dependen de tu cuenta y región. Revisa el estimado en las pantallas de
+AWS antes de pulsar **Launch instance** o **Create database**. No asumas que la
+opción gratuita estará disponible.
+
+## Paso 1: elegir la región
+
+1. Entra a [AWS Console](https://console.aws.amazon.com/).
+2. En la esquina superior derecha elige una región. Una región es la ubicación
+   de AWS; por ejemplo, São Paulo aparece como `sa-east-1`.
+3. Usa esa misma región para EC2 y RDS. No cambies de región durante estos
+   pasos.
+
+## Paso 2: crear el servidor EC2
+
+EC2 es el servidor que ejecutará la API y Docker.
+
+1. En la búsqueda superior escribe **EC2** y abre el servicio **EC2**.
+2. En el menú izquierdo abre **Instances** y pulsa **Launch instances**.
+3. En **Name and tags**, escribe `parkflow-api`.
+4. En **Application and OS Images**, elige **Ubuntu Server 24.04 LTS**.
+5. En **Instance type**, elige el tamaño pequeño disponible que tu presupuesto
+   permita. La opción gratuita depende de tu cuenta; revisa el costo estimado.
+6. En **Key pair**, si aparece la opción, puedes elegir **Proceed without a key
+   pair** porque usarás la conexión del navegador de AWS. Si tu consola no ofrece
+   esa opción, crea un key pair y guarda el archivo descargado en un lugar
+   seguro.
+7. En **Network settings**, pulsa **Edit** y configura el firewall de la EC2:
+
+   - **Auto-assign public IP**: habilitado.
+   - Regla **HTTP**, puerto 80, origen **Anywhere-IPv4**.
+   - Regla **HTTPS**, puerto 443, origen **Anywhere-IPv4**.
+   - Regla **SSH**, puerto 22, origen: la lista de prefijos administrada por
+     AWS para EC2 Instance Connect de tu región. El nombre se parece a
+     `com.amazonaws.sa-east-1.ec2-instance-connect`.
+   - No agregues una regla para PostgreSQL/5432 en la EC2.
+
+   La regla SSH permite que funcione el botón **Connect** de la consola. AWS
+   explica cómo seleccionar la lista de prefijos en
+   [esta guía de EC2 Instance Connect](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-connect-tutorial.html).
+8. En **Configure storage**, conserva el tamaño sugerido si el estimado está
+   dentro de tu presupuesto.
+9. Revisa el resumen y pulsa **Launch instance**.
+10. Vuelve a **EC2 → Instances** y espera a que `parkflow-api` muestre:
+    - **Instance state**: `Running`.
+    - **Status check**: `2/2 checks passed`.
+
+### Conectarte a EC2 desde el navegador
+
+1. Selecciona `parkflow-api` en la lista de instancias.
+2. Pulsa **Connect**.
+3. Abre la pestaña **EC2 Instance Connect**.
+4. En **Connection type**, elige conexión con **Public IP** si se pregunta.
+5. Comprueba que **Username** diga `ubuntu` y pulsa **Connect**.
+
+Se abrirá una pantalla negra con una línea de texto: esa es la terminal de
+Ubuntu dentro del navegador. Los siguientes comandos se escriben allí; no son
+comandos de AWS CLI. [Pasos oficiales para conectar desde la consola](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-connect-methods.html).
+
+## Paso 3: crear la base PostgreSQL
+
+Sigue la [guía paso a paso de PostgreSQL en RDS](AWS_POSTGRES_QUICKSTART.md).
+En resumen, en AWS abre **RDS → Databases → Create database**, elige
+PostgreSQL, selecciona **Connect to an EC2 compute resource**, elige
+`parkflow-api` y deja **Public access: No**. La base RDS queda privada y AWS
+prepara la comunicación con EC2. [Instrucciones oficiales de RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_CreateDBInstance.html).
+
+Cuando el estado de la base diga **Available**, en los detalles de RDS abre
+**Connectivity & security** y copia el **Endpoint**. También necesitarás:
+
+- Puerto: normalmente `5432`.
+- Nombre de base: `parkflow`.
+- Usuario y contraseña definidos al crear RDS.
+
+El endpoint es un nombre largo parecido a
+`parkflow-db.abc123xyz.sa-east-1.rds.amazonaws.com`. Copia todo el nombre; no
+lo reemplaces con una dirección IP.
+
+## Paso 4: apuntar el dominio a EC2
+
+Caddy necesita un dominio que llegue a EC2 para activar HTTPS automáticamente.
+
+1. En **EC2 → Instances → parkflow-api**, copia **Public IPv4 address**.
+2. En la página web que administra tu dominio, abre los registros DNS.
+3. Crea un registro con estos valores:
+
+   - **Type**: `A`.
+   - **Name/Host**: `api` (esto crea `api.tudominio.com`).
+   - **Value/Points to**: la IPv4 pública copiada de EC2.
+   - **TTL**: deja el valor predeterminado.
+
+4. Si usas Route 53, la pantalla está en **Route 53 → Hosted zones → tu
+   dominio → Create record**. Si usas otro proveedor, busca su sección de
+   DNS/records. AWS también describe el registro A en
+   [esta guía de Route 53](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-to-ec2-instance.html).
+5. Anota el nombre completo, por ejemplo `api.tudominio.com`. Lo pondrás en
+   `PUBLIC_DOMAIN`.
+
+La IP pública puede cambiar si detienes y vuelves a iniciar la instancia. Si
+eso ocurre, actualiza el valor del registro DNS con la IP nueva. Una Elastic IP
+puede conservarla, pero no es necesaria para la primera prueba.
+
+## Paso 5: instalar Docker y descargar el backend
+
+En la terminal de Ubuntu abierta en el navegador, copia y ejecuta este bloque:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y docker.io docker-compose-v2 git curl
+sudo systemctl enable --now docker
+sudo docker --version
+sudo docker compose version
+git clone https://github.com/AlexC0dex/ParkflowBackend.git ~/parkflow
+cd ~/parkflow
+```
+
+Si al final ves versiones de Docker y Compose y la terminal cambia a una ruta
+que termina en `parkflow`, este paso terminó bien. Si `git clone` dice que no
+puede acceder al repositorio, puede ser privado y necesitar autorización de
+GitHub.
+
+## Paso 6: configurar las direcciones y secretos
+
+Este archivo contiene la contraseña de RDS y la clave de autenticación de la
+API. Se crea en EC2 y no se sube al repositorio.
+
+1. En la terminal, genera una clave aleatoria para los tokens de la API:
 
    ```sh
-   ssh ubuntu@EC2_PUBLIC_IP 'mkdir -p ~/parkflow'
-   rsync -av --exclude='.env' --exclude='.env.cloud' --exclude='*.dump' --exclude='*.pem' --exclude='*.key' --exclude='__pycache__' ./ ubuntu@EC2_PUBLIC_IP:~/parkflow/
+   python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
    ```
 
-   Crea un registro DNS A para `PUBLIC_DOMAIN` apuntando a la IP pública de
-   EC2. Evita un registro AAAA si EC2 no atiende IPv6. Caddy necesita que el
-   dominio resuelva a EC2 y que 80/443 sean accesibles para obtener y renovar
-   el certificado; véase [HTTPS automático de Caddy](https://caddyserver.com/docs/automatic-https).
-5. **Datos y aplicación.** Sigue las secciones 1 y 2 de esta guía para
-   restaurar datos o migrar una base vacía, montar la CA de RDS, configurar
-   `.env.cloud`, arrancar Compose y verificar HTTPS. El perfil cloud no inicia
-   el servicio PostgreSQL local.
-6. **Telemetría.** Crea la cola SQS Standard y su DLQ Standard en la misma
-   región. Configura la redrive policy de la cola principal y una alarma para
-   la DLQ. En IoT Core registra el sensor/certificado, restringe la política
-   MQTT al tópico autorizado y crea una regla de enrutamiento con la SQL de
-   la sección 3 y una acción SQS. La acción usa un rol propio que permita
-   `sqs:SendMessage` a la cola principal. Después realiza las cinco
-   verificaciones de la sección 3. Consulta la [creación de reglas
-   IoT](https://docs.aws.amazon.com/iot/latest/developerguide/iot-create-rule.html).
+2. Copia el resultado en un administrador de contraseñas temporalmente.
+3. Abre un editor para crear el archivo:
 
-Antes de copiar datos decide si la fuente será PostgreSQL instalado en tu PC
-o el volumen de Compose local. No combines dumps de ambos. Para una base RDS
-vacía puedes ejecutar Alembic desde el contenedor API. Para conservar datos
-existentes, exporta una copia consistente con `pg_dump -Fc`, transfiere ese
-archivo fuera del repositorio y restáuralo en una base RDS vacía con
-`pg_restore --no-owner --no-acl`; el cliente PostgreSQL debe tener una versión
-compatible con la del origen. Comprueba recuentos y revisión Alembic antes de
-arrancar la API. La restauración y las migraciones son operaciones sobre datos
-reales: conserva el respaldo original y verifica el destino antes de ejecutarlas.
+   ```sh
+   nano .env.cloud
+   ```
 
-## 1. Base de datos y red
+4. Pega esta configuración, reemplazando los ejemplos:
 
-1. Decide qué base local es la fuente de datos que vas a migrar. Respáldala y
-   prueba la restauración en una base desechable antes de usar RDS. Conserva el
-   respaldo fuera del repositorio.
-2. Usa RDS PostgreSQL en subred privada. Permite 5432 únicamente desde el
-   security group de EC2; no habilites acceso público a RDS. En EC2, limita 22
-   a tu IP administrativa y habilita 80/443 para Caddy.
-3. Restaura en una base RDS vacía y compara versión de PostgreSQL, siete tablas,
-   claves, restricciones, revisión Alembic y recuentos de filas con el origen.
-   Si restauraste un dump que ya tenía `0001_additive_mvp_fields`, no vuelvas a
-   ejecutar el baseline ni la migración sobre esas tablas. Para un esquema
-   legacy, sigue `migrations/README.md` después de revisar y respaldar.
-4. Descarga el paquete CA vigente de RDS desde la [guía oficial de
-   certificados](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html)
-   a un archivo en EC2 accesible para Docker. No es una clave privada. Usa el
-   hostname RDS real; `sslmode=verify-full` comprueba la cadena y el nombre del
-   servidor. El valor por defecto `prefer` no ofrece esa verificación.
+   ```dotenv
+   APP_ENV=production
+   API_WORKERS=1
+   DATABASE_URL_WRITER=postgresql+psycopg://USUARIO:CONTRASEÑA@ENDPOINT_RDS:5432/parkflow?sslmode=verify-full&sslrootcert=/etc/parkflow/rds-ca.pem
+   DATABASE_URL_READER=
+   ALLOWED_ORIGINS=
+   ENABLE_API_DOCS=
+   JWT_SECRET_KEY=PEGA_AQUI_LA_CLAVE_ALEATORIA
+   PUBLIC_DOMAIN=api.tudominio.com
+   RDS_CA_CERT_FILE=/home/ubuntu/parkflow/rds-ca.pem
+   ```
 
-## 2. Configuración de EC2 y Compose
+   Cambia `USUARIO`, `CONTRASEÑA`, `ENDPOINT_RDS`, el texto de la clave y el
+   dominio por los valores reales. La URL lleva el usuario y la contraseña de
+   PostgreSQL. Si la contraseña tiene símbolos como `@`, `:`, `/`, `#` o `%`,
+   estos deben codificarse para que la URL funcione. No pegues los secretos en
+   esta conversación.
 
-Crea en EC2 un `.env.cloud` privado a partir de `.env.cloud.example` (`chmod
-600 .env.cloud`). Ajusta `APP_ENV=production`, `PUBLIC_DOMAIN`, `ALLOWED_ORIGINS`,
-`JWT_SECRET_KEY`, `AWS_REGION`, `SQS_QUEUE_URL` y los URL de PostgreSQL. No
-pegues el archivo ni sus secretos en tickets o conversaciones. El URL writer
-debe usar el endpoint de escritura de RDS e incluir, al final, esta opción:
+5. Para guardar en `nano`, presiona **Ctrl+O**, luego **Enter**; para salir,
+   presiona **Ctrl+X**.
+6. Protege el archivo:
 
-```text
-?sslmode=verify-full&sslrootcert=/etc/parkflow/rds-ca.pem
-```
+   ```sh
+   chmod 600 .env.cloud
+   ```
 
-Si el URL ya tiene parámetros, agrega estas opciones con `&`. Codifica en el
-URL los caracteres reservados de la contraseña. El certificado que ve el
-contenedor se monta en `/etc/parkflow/rds-ca.pem` mediante
-`compose.cloud.yaml`; define `RDS_CA_CERT_FILE` en `.env.cloud` como ruta
-**absoluta de un archivo existente y legible por el usuario del contenedor en
-EC2**. Para RDS Single-AZ deja
-`DATABASE_URL_READER` vacío. Si luego existe un reader endpoint, úsalo solo
-para consultas que toleren retraso; las rutas actuales siguen leyendo del
-writer por consistencia inmediata.
+7. Descarga el certificado público de confianza de RDS:
 
-Antes de arrancar, valida la configuración sin imprimir sus valores:
+   ```sh
+   curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o rds-ca.pem
+   ```
+
+   Docker montará ese archivo para verificar que la conexión TLS llega a RDS.
+   AWS publica este certificado en su [guía de TLS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html).
+
+## Paso 7: crear las tablas y arrancar la API
+
+Una RDS nueva no trae tablas ni sedes. Si la base está vacía, ejecuta primero
+la migración para crear las tablas:
 
 ```sh
-docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud config -q
+sudo docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud run --rm --no-deps api alembic upgrade head
 ```
 
-Si la base RDS se creó vacía, aplica Alembic **manualmente antes del primer
-arranque** siguiendo `migrations/README.md`:
+Hazlo **una sola vez** en una base vacía. Si quieres importar los datos que ya
+tienes en PostgreSQL local, no ejecutes aún este comando; importar datos y
+migrar una base existente requiere revisar primero su esquema. La guía de
+[`migrations/README.md`](../migrations/README.md) explica esa diferencia.
+
+Ahora construye e inicia la API y el proxy HTTPS:
 
 ```sh
-docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud run --rm --no-deps api alembic upgrade head
+sudo docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud up -d --build api caddy
 ```
 
-Para una base restaurada, **no ejecutes** ese `upgrade` a ciegas: comprueba
-primero la revisión y el esquema con estos comandos de lectura. Si restauraste
-un esquema legacy sin Alembic, sigue el procedimiento específico de
-`migrations/README.md` después de respaldarlo.
+Espera un minuto y comprueba el estado:
 
 ```sh
-docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud run --rm --no-deps api alembic current
-docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud run --rm --no-deps api python -m app.scripts.check_model_compatibility --target
+sudo docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud ps
 ```
 
-Una vez preparada:
+`api` y `caddy` deberían decir `Up` o `running`. La primera compilación puede
+demorar mientras Docker descarga los componentes.
+
+## Paso 8: probar desde el navegador
+
+Reemplaza `api.tudominio.com` por el nombre que configuraste en DNS y abre:
+
+1. `https://api.tudominio.com/health` — debe responder que la API está viva.
+2. `https://api.tudominio.com/ready` — además comprueba que la API alcanza
+   PostgreSQL.
+3. `https://api.tudominio.com/openapi.json` — muestra el contrato de la API.
+4. `https://api.tudominio.com/api/v1/sedes` — consulta las sedes disponibles.
+
+Caddy obtiene el certificado HTTPS cuando el DNS ya apunta a EC2 y los puertos
+80 y 443 son accesibles. [Cómo funciona HTTPS automático en Caddy](https://caddyserver.com/docs/automatic-https).
+
+Si una dirección no abre, vuelve a la terminal EC2 y mira los mensajes de los
+contenedores:
 
 ```sh
-docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud up -d --build
-docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud ps
-docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud exec -T api alembic current
-docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud exec -T api python -m app.scripts.check_model_compatibility --target
+sudo docker compose --env-file .env.cloud -f compose.yaml -f compose.cloud.yaml --profile cloud logs --tail=100 api caddy
 ```
 
-El perfil cloud no inicia PostgreSQL local. Solo Caddy publica puertos de host;
-API y worker son internos. El certificado HTTPS de Caddy requiere DNS del
-dominio apuntando a EC2 y acceso a 80/443. Comprueba desde fuera de EC2:
+Si `/ready` falla, confirma primero que RDS dice **Available**, que copiaste
+el endpoint completo, que la contraseña es correcta y que RDS permite el
+puerto 5432 desde EC2. Si `/api/v1/sedes` devuelve `[]`, la base probablemente
+no tiene tus datos todavía.
 
-```sh
-curl -fsS https://TU_DOMINIO/health
-curl -fsS https://TU_DOMINIO/ready
-curl -fsS https://TU_DOMINIO/openapi.json -o /dev/null
-```
+## Qué queda desplegado
 
-`/ready` verifica conectividad SQL con el writer. Después, consulta
-`/api/v1/sedes` y una zona/plaza con datos de prueba. Un `200` de `/ready` no
-demuestra todavía que se haya procesado un mensaje IoT.
+- EC2: ejecuta Docker, la API y Caddy.
+- RDS: PostgreSQL privado.
+- DNS: el nombre público de la API.
 
-## 3. IoT Core, SQS y worker
-
-Usa una cola SQS **Standard** y una DLQ Standard con redrive policy; configura
-la retención de la DLQ más larga que la cola principal. El rol IAM de EC2 para
-el worker requiere `sqs:ReceiveMessage`, `sqs:DeleteMessage` y
-`sqs:ChangeMessageVisibility` sobre la cola principal. La regla IoT requiere
-su propio rol con `sqs:SendMessage`. Evita claves AWS estáticas en `.env.cloud`.
-El action SQS de AWS IoT Core no admite FIFO ni garantiza orden; la base
-protege idempotencia y eventos fuera de orden.
-
-Con el tópico `parkflow/{cliente_id}/{sede_id}/{sensor_id}/state`, la regla SQL
-de referencia es:
-
-```sql
-SELECT *, topic(2) AS topic_cliente_id,
-          topic(3) AS topic_sede_id,
-          topic(4) AS topic_sensor_id
-FROM 'parkflow/+/+/+/state'
-```
-
-Configura la acción SQS con `useBase64=false`; el worker espera un cuerpo JSON
-directo. El mensaje original debe incluir `event_id`, `sensor_id`, `estado`
-(`libre` u `ocupado`) y `observed_at` ISO 8601 con zona horaria. La regla añade
-los tres campos `topic_*`. Restringe cada certificado/política IoT al cliente
-MQTT y tópico permitidos; prueba con la identidad del sensor, además de una
-publicación de operador. El worker contrasta el tópico y el sensor con las
-relaciones en PostgreSQL.
-
-Para la aceptación cloud, usa una plaza y sensor registrados de prueba:
-
-1. Publica un evento nuevo `ocupado` con hora UTC actual. Confirma en logs del
-   worker `telemetry_message_processed` y comprueba que el historial tiene un
-   evento y el GET público muestra `ocupado` antes de 90 segundos.
-2. Reenvía exactamente el mismo `event_id`; confirma `duplicate` y que el
-   historial continúa con una sola fila para ese sensor/evento.
-3. Publica otro `event_id` con una observación anterior; comprueba que no
-   retrocede el estado vigente. Pasados más de 90 segundos sin lectura válida,
-   comprueba `sin_datos`.
-4. Envía un mensaje inválido de prueba y comprueba su llegada a DLQ según el
-   `maxReceiveCount` configurado. No publiques cuerpos ni identificadores
-   sensibles en logs o capturas.
-5. Verifica las alarmas de retraso de SQS, DLQ y `/ready` según
-   `docs/AWS_SQS.md`, así como la entrega de las notificaciones.
-
-Registra fecha, región, versión, revisión Alembic, resultados HTTP, estado de
-colas y evidencia SQL sin secretos. Esto distingue la prueba local con Boto3
-simulado de la ruta IoT/SQS real. La carga sostenida de ingesta fue omitida por
-indicación del usuario y no se considera verificada.
-
-Fuentes: [TLS de RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html),
-[acción SQS de IoT](https://docs.aws.amazon.com/iot/latest/developerguide/sqs-rule-action.html),
-[función `topic()`](https://docs.aws.amazon.com/iot/latest/developerguide/iot-sql-functions.html),
-[SELECT de IoT](https://docs.aws.amazon.com/iot/latest/developerguide/iot-sql-select.html),
-[políticas de Things](https://docs.aws.amazon.com/iot/latest/developerguide/thing-policy-variables.html),
-[DLQ de SQS](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html).
+Esta guía no inicia el worker ni configura IoT Core/SQS. No prueba la
+telemetría cloud y no importa automáticamente tu base local. Para comprobar
+esa ingesta se necesita una fase posterior.

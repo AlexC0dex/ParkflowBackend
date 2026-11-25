@@ -44,9 +44,11 @@ volumen Docker ya tiene datos, revisa su esquema antes de usar el baseline.
 El override local publica la API solo en loopback para desarrollo. PostgreSQL
 no publica su puerto. En cloud, `compose.cloud.yaml` monta el certificado CA de
 RDS y Caddy es el único servicio que publica puertos. Sigue
-[la guía cloud](docs/CLOUD_DEPLOYMENT.md) para configurar RDS, TLS, dominio,
-IoT Core, SQS y las verificaciones de extremo a extremo; no reutilices la
-configuración local de `.env` para producción.
+[la guía mínima de AWS](docs/CLOUD_DEPLOYMENT.md) para desplegar solo la API
+con EC2, RDS y HTTPS; la ingesta IoT/SQS queda fuera de ese primer despliegue.
+No reutilices la configuración local de `.env` para producción.
+Para crear únicamente la base PostgreSQL, consulta la
+[guía rápida de RDS](docs/AWS_POSTGRES_QUICKSTART.md).
 
 ## Pruebas
 
