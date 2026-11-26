@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 
 from app.core.config import Settings
 from app.main import create_app
-from app.schemas.availability import OccupancySummary
+from app.schemas.availability import OccupancySummary, Page, ParkingSpotAvailability, SiteAvailability, ZoneAvailability
 from tests.conftest import ASGITestClient
 
 JWT_SECRET = "test-secret-key-for-parkflow-at-least-32-bytes"
@@ -32,12 +32,27 @@ class FakeAdminRepository:
     async def site_client_id(self, site_id):
         return self.site_client if site_id == "1" else None
 
+    async def zone_client_id(self, zone_id):
+        return self.site_client if zone_id == "10" else "other-client"
+
     async def count_site_events_since(self, *, site_id, since):
         assert since.tzinfo is not None
         return 24
 
 
 class FakeAvailabilityRepository:
+    async def list_active_sites(self, *, limit, offset, client_id=None):
+        if client_id not in (None, "c-1"):
+            return Page(items=[], total=0, limit=limit, offset=offset)
+        return Page(items=[SiteAvailability(id="1", nombre="Own", capacidad_total=1, plazas_libres=1, plazas_ocupadas=0, plazas_sin_datos=0)], total=1, limit=limit, offset=offset)
+
+    async def site_zones(self, site_id):
+        return [ZoneAvailability(id="10", nombre="Own", capacidad_total=1, plazas_libres=1, plazas_ocupadas=0, plazas_sin_datos=0)] if site_id == "1" else None
+
+    async def zone_spots(self, zone_id, *, state, limit, offset):
+        if zone_id != "10": return None
+        return Page(items=[ParkingSpotAvailability(id="100", codigo="A-1", estado="libre")], total=1, limit=limit, offset=offset)
+
     async def site_occupancy(self, site_id):
         return OccupancySummary(
             sede_id=site_id,
@@ -150,7 +165,22 @@ def test_admin_cannot_read_other_tenant_site():
     assert response.json()["error"]["code"] == "FORBIDDEN_SEDE"
 
 
-def test_non_admin_role_cannot_login():
+def test_operator_can_login_but_cannot_use_administrative_summary():
+    client = make_client(admin_repo=FakeAdminRepository(role="operador"))
+    token = client.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@example.com", "password": "correct-password"},
+    )
+    response = client.get(
+        "/api/v1/admin/sedes/1/resumen",
+        headers={"Authorization": f"Bearer {token.json()['access_token']}"},
+    )
+    assert token.status_code == 200
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
+def test_unknown_role_cannot_login():
     client = make_client(admin_repo=FakeAdminRepository(role="conductor"))
     response = client.post(
         "/api/v1/auth/login",
@@ -166,3 +196,17 @@ def test_invalid_jwt_is_rejected():
         headers={"Authorization": "Bearer invalid-token"},
     )
     assert response.status_code == 401
+
+
+def test_private_routes_are_tenant_scoped_for_admin_and_operator():
+    for role in ("administrador", "operador"):
+        client = make_client(admin_repo=FakeAdminRepository(role=role))
+        token = client.post("/api/v1/auth/login", json={"email": "admin@example.com", "password": "correct-password"})
+        headers = {"Authorization": f"Bearer {token.json()['access_token']}"}
+        assert client.get("/api/v1/me", headers=headers).status_code == 200
+        assert client.get("/api/v1/me/sedes?limit=1&offset=0", headers=headers).json()["total"] == 1
+        assert client.get("/api/v1/me/sedes/1/zonas", headers=headers).status_code == 200
+        assert client.get("/api/v1/me/zonas/10/plazas?estado=libre&limit=1&offset=0", headers=headers).status_code == 200
+        assert client.get("/api/v1/me/sedes/1/ocupacion", headers=headers).status_code == 200
+        assert client.get("/api/v1/me/sedes/2/zonas", headers=headers).status_code == 403
+        assert client.get("/api/v1/me/zonas/99/plazas", headers=headers).status_code == 403

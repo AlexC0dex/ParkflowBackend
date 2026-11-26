@@ -94,6 +94,22 @@ class SqlAlchemyAdminRepository:
             )
         return str(client_id) if client_id is not None else None
 
+    async def zone_client_id(self, zone_id: str) -> str | None:
+        await self.initialize()
+        zone = self.tables["zona"]
+        site = self.tables["sede"]
+        try:
+            parsed_id = zone.c.zona_id.type.python_type(zone_id)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        async with self.engine.connect() as connection:
+            client_id = await connection.scalar(
+                select(site.c.cliente_id)
+                .select_from(zone.join(site, zone.c.sede_id == site.c.sede_id))
+                .where(zone.c.zona_id == parsed_id)
+            )
+        return str(client_id) if client_id is not None else None
+
     async def count_site_events_since(self, *, site_id: str, since) -> int:
         await self.initialize()
         site = self.tables["sede"]

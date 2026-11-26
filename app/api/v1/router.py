@@ -16,7 +16,12 @@ from app.schemas.availability import (
     ZoneAvailability,
 )
 from app.schemas.errors import ApiErrorResponse
-from app.api.v1.auth import router as auth_router
+from app.api.v1.auth import (
+    current_user,
+    require_owned_site,
+    require_owned_zone,
+    router as auth_router,
+)
 
 router = APIRouter(tags=["API v1"])
 router.include_router(auth_router)
@@ -119,3 +124,43 @@ async def site_occupancy(sede_id: str, repository: AvailabilityRepo):
     if result is None:
         raise ApiException(404, "SEDE_NOT_FOUND", "No se encontró la sede.")
     return result
+
+
+@router.get("/me", summary="Perfil seguro de la sesión actual")
+async def me(principal: Annotated[dict[str, object], Depends(current_user)]):
+    return {"usuario_id": str(principal["sub"]), "cliente_id": str(principal["client_id"]), "rol": str(principal["role"])}
+
+
+@router.get("/me/sedes", response_model=Page[SiteAvailability])
+async def private_sites(
+    principal: Annotated[dict[str, object], Depends(current_user)],
+    repository: AvailabilityRepo,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    return await repository.list_active_sites(limit=limit, offset=offset, client_id=str(principal["client_id"]))
+
+
+@router.get("/me/sedes/{sede_id}/zonas", response_model=list[ZoneAvailability])
+async def private_zones(
+    sede_id: str, request: Request, principal: Annotated[dict[str, object], Depends(current_user)], repository: AvailabilityRepo
+):
+    await require_owned_site(sede_id, principal, request)
+    return await repository.site_zones(sede_id)
+
+
+@router.get("/me/zonas/{zona_id}/plazas", response_model=Page[ParkingSpotAvailability])
+async def private_spots(
+    zona_id: str, request: Request, principal: Annotated[dict[str, object], Depends(current_user)], repository: AvailabilityRepo,
+    estado: ParkingStatus | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 50, offset: Annotated[int, Query(ge=0)] = 0,
+):
+    await require_owned_zone(zona_id, principal, request)
+    return await repository.zone_spots(zona_id, state=estado.value if estado else None, limit=limit, offset=offset)
+
+
+@router.get("/me/sedes/{sede_id}/ocupacion", response_model=OccupancySummary)
+async def private_occupancy(
+    sede_id: str, request: Request, principal: Annotated[dict[str, object], Depends(current_user)], repository: AvailabilityRepo
+):
+    await require_owned_site(sede_id, principal, request)
+    return await repository.site_occupancy(sede_id)

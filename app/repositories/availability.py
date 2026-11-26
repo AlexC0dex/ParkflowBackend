@@ -80,7 +80,7 @@ class SqlAlchemyAvailabilityRepository:
                     "Faltan tablas: " + ", ".join(sorted(missing_tables))
                 )
             required = {
-                "sede": {"sede_id", "nombre_sede", "estado"},
+                "sede": {"sede_id", "cliente_id", "nombre_sede", "estado"},
                 "zona": {"zona_id", "sede_id", "nombre_zona"},
                 "plaza_estacionamiento": {
                     "plaza_id", "zona_id", "estado_actual", "ultima_observacion_at"
@@ -203,7 +203,7 @@ class SqlAlchemyAvailabilityRepository:
         rows = (await connection.execute(statement)).all()
         return self._availability_rows(rows, now=now)
 
-    async def list_active_sites(self, *, limit: int, offset: int) -> Page[SiteAvailability]:
+    async def list_active_sites(self, *, limit: int, offset: int, client_id: str | None = None) -> Page[SiteAvailability]:
         await self.initialize()
         site = self.tables["sede"]
         zone = self.tables["zona"]
@@ -245,6 +245,9 @@ class SqlAlchemyAvailabilityRepository:
             site_columns = [site.c.sede_id, site.c.nombre_sede]
             if "direccion" in site.c:
                 site_columns.append(site.c.direccion)
+            clauses = [self._active_site_clause()]
+            if client_id is not None:
+                clauses.append(site.c.cliente_id == self._id_value(site.c.cliente_id, client_id))
             query = (
                 select(
                     *site_columns,
@@ -269,7 +272,7 @@ class SqlAlchemyAvailabilityRepository:
                         sensors_per_spot.c.plaza_id == spot.c.plaza_id,
                     )
                 )
-                .where(self._active_site_clause())
+                .where(*clauses)
                 .group_by(*site_columns)
                 .order_by(site.c.sede_id)
                 .limit(limit)
@@ -284,7 +287,7 @@ class SqlAlchemyAvailabilityRepository:
                 total = await connection.scalar(
                     select(func.count())
                     .select_from(site)
-                    .where(self._active_site_clause())
+                    .where(*clauses)
                 )
 
             items = []

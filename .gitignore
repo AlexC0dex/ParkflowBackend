@@ -13,6 +13,7 @@
 !/compose.cloud.yaml
 !/environment.yml
 !/requirements.txt
+!/requirements-dev.txt
 !/app/
 !/migrations/
 !/tests/

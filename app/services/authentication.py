@@ -8,7 +8,15 @@ from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatc
 
 from app.core.errors import ApiException
 
-ADMIN_ROLES = {"admin", "administrador", "administrator"}
+ADMIN_ROLES = frozenset({"admin", "administrador", "administrator"})
+OPERATOR_ROLES = frozenset({"operador"})
+AUTHENTICATED_ROLES = ADMIN_ROLES | OPERATOR_ROLES
+
+
+def normalize_role(value: object) -> str:
+    """Return a supported, canonical role or an empty value for unknown roles."""
+    role = str(value or "").strip().lower()
+    return role if role in AUTHENTICATED_ROLES else ""
 
 
 class AuthenticationService:
@@ -28,8 +36,8 @@ class AuthenticationService:
         password_hash = user.get("password_hash") if user else None
         candidate_hash = password_hash if isinstance(password_hash, str) else self._dummy_hash
         valid_password = self._verify(password, candidate_hash)
-        role = str(user.get("tipo_usuario", "")).strip().lower() if user else ""
-        if not user or not valid_password or role not in ADMIN_ROLES:
+        role = normalize_role(user.get("tipo_usuario") if user else None)
+        if not user or not valid_password or not role:
             raise ApiException(401, "AUTH_INVALID", "Credenciales inválidas.")
 
         now = datetime.now(timezone.utc)
@@ -51,7 +59,7 @@ class AuthenticationService:
             raise ApiException(401, "AUTH_INVALID", "Token inválido o vencido.") from exc
         if not claims.get("sub") or not claims.get("client_id"):
             raise ApiException(401, "AUTH_INVALID", "Token inválido o vencido.")
-        if str(claims.get("role", "")).lower() not in ADMIN_ROLES:
+        if normalize_role(claims.get("role")) not in ADMIN_ROLES:
             raise ApiException(403, "FORBIDDEN", "El perfil no tiene acceso administrativo.")
         return claims
 

@@ -126,7 +126,7 @@ def test_concurrent_first_reads_reflect_schema_only_once():
 
     def reflect_stub(_connection, *, only):
         assert set(only) == set(repo.TABLES)
-        Table("sede", repo.metadata, Column("sede_id", Integer),
+        Table("sede", repo.metadata, Column("sede_id", Integer), Column("cliente_id", Integer),
               Column("nombre_sede", String), Column("estado", String))
         Table("zona", repo.metadata, Column("zona_id", Integer),
               Column("sede_id", Integer), Column("nombre_zona", String))

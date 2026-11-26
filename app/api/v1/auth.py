@@ -81,6 +81,41 @@ async def current_admin(
     return authentication_service(request, repository).decode_admin_token(credentials.credentials)
 
 
+async def current_user(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+) -> dict[str, object]:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise ApiException(401, "AUTH_REQUIRED", "Se requiere autenticación.")
+    repository = await get_admin_repository(request)
+    service = authentication_service(request, repository)
+    try:
+        claims = service.decode_admin_token(credentials.credentials)
+    except ApiException as exc:
+        if exc.status_code != 403:
+            raise
+        import jwt
+        try:
+            claims = jwt.decode(credentials.credentials, service.secret, algorithms=["HS256"])
+        except jwt.PyJWTError as token_error:
+            raise ApiException(401, "AUTH_INVALID", "Token inválido o vencido.") from token_error
+        if not claims.get("sub") or not claims.get("client_id") or str(claims.get("role", "")).lower() != "operador":
+            raise ApiException(403, "FORBIDDEN", "El perfil no tiene acceso.") from exc
+    return claims
+
+
+async def require_owned_site(sede_id: str, principal: dict[str, object], request: Request) -> None:
+    repository = await get_admin_repository(request)
+    if str(await repository.site_client_id(sede_id)) != str(principal["client_id"]):
+        raise ApiException(403, "FORBIDDEN_SEDE", "No tiene acceso a esta sede.")
+
+
+async def require_owned_zone(zona_id: str, principal: dict[str, object], request: Request) -> None:
+    repository = await get_admin_repository(request)
+    if str(await repository.zone_client_id(zona_id)) != str(principal["client_id"]):
+        raise ApiException(403, "FORBIDDEN_ZONA", "No tiene acceso a esta zona.")
+
+
 @router.post(
     "/auth/login",
     response_model=TokenResponse,

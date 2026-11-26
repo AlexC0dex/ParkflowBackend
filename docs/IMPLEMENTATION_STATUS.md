@@ -1,5 +1,13 @@
 # Estado de implementación de ParkFlow Backend MVP
 
+## Fase 2.1: autenticación privada
+
+- Las rutas `/api/v1/me` resuelven `client_id` desde el JWT validado. El
+  listado privado filtra `sede.cliente_id` en SQL y las rutas de recursos
+  comprueban pertenencia antes de devolver datos.
+- Las rutas públicas se conservan sin cambios. `requirements-dev.txt` separa
+  pytest/httpx de la imagen runtime.
+
 Regla: “Verificado” requiere evidencia para el Definition of Done completo,
 incluido Docker según la especificación. Una prueba unitaria no demuestra una
 integración con PostgreSQL, SQS, AWS o Caddy.
