@@ -42,7 +42,11 @@ def main() -> None:
         try:
             repository = SqlAlchemyTelemetryRepository(engine)
         except Exception as exc:
-            log_event(logging.ERROR, "worker_start_failed", error_type=type(exc).__name__)
+            detail = str(exc) if type(exc).__name__ == "TelemetrySchemaError" else ""
+            log_event(
+                logging.ERROR, "worker_start_failed",
+                error_type=type(exc).__name__, detail=detail,
+            )
             raise SystemExit(1) from None
         # No static AWS credentials are read from application settings. Boto3
         # resolves an EC2 task/instance role in cloud or the local AWS profile.

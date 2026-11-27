@@ -74,13 +74,20 @@ class SQSWorker:
         try:
             payload = json.loads(message["Body"])
             event = TelemetryMessage.model_validate(payload)
-        except (json.JSONDecodeError, TypeError, ValidationError):
+        except (json.JSONDecodeError, TypeError, ValidationError) as exc:
             # Do not acknowledge poison messages. SQS redrive policy must move
             # them to the configured DLQ after maxReceiveCount.
+            fields = (
+                [".".join(str(p) for p in e["loc"]) for e in exc.errors()]
+                if isinstance(exc, ValidationError)
+                else []
+            )
             _log_event(
                 logging.WARNING,
                 "telemetry_message_invalid",
                 outcome=MessageOutcome.INVALID,
+                error_type=type(exc).__name__,
+                invalid_fields=fields,
                 elapsed_ms=round((perf_counter() - started) * 1000, 2),
             )
             return MessageOutcome.INVALID
