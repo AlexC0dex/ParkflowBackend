@@ -37,6 +37,7 @@ def create_app(
     database_engine: Engine | None = None,
     availability_repository=None,
     admin_repository=None,
+    monitoring_repository=None,
 ) -> FastAPI:
     """Create the API application, allowing isolated configuration in tests."""
     app_settings = settings or get_settings()
@@ -94,6 +95,7 @@ def create_app(
     application.state.async_database_engines = async_database
     application.state.availability_repository = availability_repository
     application.state.admin_repository = admin_repository
+    application.state.monitoring_repository = monitoring_repository
     application.state.login_attempt_limiter = LoginAttemptLimiter(
         max_attempts=app_settings.auth_max_attempts,
         window_seconds=app_settings.auth_attempt_window_seconds,

@@ -969,3 +969,71 @@ def test_fastapi_availability_and_admin_contracts_run_against_postgres(
     assert login.status_code == summary.status_code == 200
     assert summary.json()["eventos_ultimas_24h"] == 1
     assert "/api/v1/sedes/{sede_id}/ocupacion" in openapi.json()["paths"]
+
+
+def test_monitoring_api_uses_postgres_aggregates_and_tenant_scope(
+    telemetry_postgres_engine, telemetry_topology
+):
+    """Phase 6 reads use a real isolated schema, never the worker's input path."""
+    now = datetime.now(timezone.utc)
+    password = "monitoring-integration-password"
+    admin_email = f"monitoring-admin-{uuid.uuid4().hex}@example.invalid"
+    operator_email = f"monitoring-operator-{uuid.uuid4().hex}@example.invalid"
+    with Session(telemetry_postgres_engine) as session, session.begin():
+        own_spot = session.get(PlazaEstacionamiento, telemetry_topology["spot_id"])
+        own_spot.estado_actual = "ocupado"
+        own_spot.ultima_observacion_at = now - timedelta(seconds=5)
+        session.add_all([
+            Usuario(cliente_id=telemetry_topology["client_id"], nombre="Monitor", apellido="Admin", correo=admin_email, tipo_usuario="ADMIN", estado="ACTIVO", password_hash=PasswordHasher().hash(password)),
+            Usuario(cliente_id=telemetry_topology["client_id"], nombre="Monitor", apellido="Operator", correo=operator_email, tipo_usuario="OPERADOR", estado="ACTIVO", password_hash=PasswordHasher().hash(password)),
+            TelemetriaEvento(sensor_id=telemetry_topology["sensor_id"], plaza_id=telemetry_topology["spot_id"], estado_reportado="ocupado", event_uid=f"it-monitoring-{uuid.uuid4().hex}", observed_at=now - timedelta(seconds=5), received_at=now),
+        ])
+        foreign_client = Cliente(ruc=f"OTHER-{uuid.uuid4().hex[:12]}", estado_contrato="ACTIVO")
+        session.add(foreign_client); session.flush()
+        foreign_site = Sede(cliente_id=foreign_client.cliente_id, nombre_sede="Ajena", estado="ACTIVO")
+        session.add(foreign_site); session.flush()
+        foreign_zone = Zona(sede_id=foreign_site.sede_id, nombre_zona="Ajena")
+        session.add(foreign_zone); session.flush()
+        foreign_spot = PlazaEstacionamiento(zona_id=foreign_zone.zona_id, codigo_plaza="OTHER-1", estado_actual="libre", ultima_observacion_at=now)
+        session.add(foreign_spot); session.flush()
+        foreign_sensor = Sensor(plaza_id=foreign_spot.plaza_id, mac_address=f"02:55:{uuid.uuid4().hex[:8]}", serial="OTHER-SENSOR", estado_operativo="ONLINE")
+        session.add(foreign_sensor); session.flush()
+        foreign_sensor_id = foreign_sensor.sensor_id
+
+    with telemetry_postgres_engine.connect() as connection:
+        schema_name = connection.scalar(text("SELECT current_schema()"))
+    schema_url = telemetry_postgres_engine.url.update_query_dict({"options": f"-csearch_path={schema_name}"})
+    app = create_app(settings=Settings(database_url_writer=schema_url.render_as_string(hide_password=False), jwt_secret_key="monitoring-integration-jwt-secret-key-32-bytes", docs_enabled=True))
+
+    async def verify_monitoring():
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                login = await client.post("/api/v1/auth/login", json={"email": admin_email, "password": password})
+                operator_login = await client.post("/api/v1/auth/login", json={"email": operator_email, "password": password})
+                headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+                operator_headers = {"Authorization": f"Bearer {operator_login.json()['access_token']}"}
+                params = {"sede_id": str(telemetry_topology["site_id"]), "inicio": (now - timedelta(minutes=10)).isoformat(), "fin": (now + timedelta(minutes=1)).isoformat()}
+                return (
+                    login,
+                    await client.get("/api/v1/admin/sensores/resumen", params={"sede_id": params["sede_id"]}, headers=headers),
+                    await client.get("/api/v1/admin/sensores", params={"sede_id": params["sede_id"], "limit": 1, "offset": 0}, headers=headers),
+                    await client.get("/api/v1/admin/sensores/por-zona", params={"sede_id": params["sede_id"]}, headers=headers),
+                    await client.get(f"/api/v1/admin/sensores/{telemetry_topology['sensor_id']}", headers=headers),
+                    await client.get("/api/v1/admin/telemetria", params=params, headers=headers),
+                    await client.get("/api/v1/admin/telemetria/resumen", params=params, headers=headers),
+                    await client.get(f"/api/v1/admin/sensores/{foreign_sensor_id}", headers=headers),
+                    await client.get("/api/v1/admin/sensores", headers=operator_headers),
+                )
+        finally:
+            await app.state.async_database_engines.dispose()
+
+    login, summary, sensors, coverage, detail, events, aggregates, foreign, denied_operator = asyncio.run(verify_monitoring())
+    assert login.status_code == summary.status_code == sensors.status_code == coverage.status_code == detail.status_code == events.status_code == aggregates.status_code == 200
+    assert summary.json()["telemetria_vigente"] == 1
+    assert summary.json()["cobertura_telemetria"] == 100.0
+    assert sensors.json()["items"][0]["vigencia_telemetria"] == "vigente"
+    assert detail.json()["ultima_observacion"] is not None
+    assert coverage.json()[0]["telemetria_vigente"] == 1
+    assert events.json()["total"] == aggregates.json()["eventos_totales"] == 1
+    assert aggregates.json()["basado_en"] == "observed_at"
+    assert foreign.status_code == denied_operator.status_code == 403

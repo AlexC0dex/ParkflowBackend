@@ -22,9 +22,11 @@ from app.api.v1.auth import (
     require_owned_zone,
     router as auth_router,
 )
+from app.api.v1.monitoring import router as monitoring_router
 
 router = APIRouter(tags=["API v1"])
 router.include_router(auth_router)
+router.include_router(monitoring_router)
 
 
 async def get_availability_repository(request: Request) -> AvailabilityReadRepository:
